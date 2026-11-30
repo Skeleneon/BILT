@@ -118,13 +118,14 @@ def process_emails():
     processed = []
     for i in processed_files:
       processed.append(i.split("$@$"))
+  print(processed)
 
   # download PDFs
   
   for link in all_links:
     cont = False
     for i in processed:
-      if link in i:
+      if link.strip() in i[0]:
         print(f"Already processed: {link}")
         cont = True
         break
