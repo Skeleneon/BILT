@@ -1,5 +1,7 @@
 .env
 test.py
+main_old.py
+manual_run_old.py
 downloaded_pdfs/
 extracted_text/
 .vscode/

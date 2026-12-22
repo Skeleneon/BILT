@@ -36,8 +36,11 @@ COLUMN_DAYS = {
  
 IMAP_SERVER = "imap.gmail.com" 
 
+
+
 def clean_filename(filename):
   return ("".join(c for c in filename if c.isalnum() or ("._- ") in c).rstrip()).rstrip(".pdf")+".pdf"
+
 
 
 def process_emails():
@@ -107,8 +110,28 @@ def process_emails():
 
         
     all_links.extend(set(pdf_links + slack_pdf_links))
-  print(all_links)
 
+  print(all_links)
+  return all_links
+
+def remove_old_pdfs(all_links):
+    file = open("processed.txt", "r")
+    processed_pdfs = file.read().splitlines()
+    new_links = []
+    for link in all_links:
+      if link in processed_pdfs or link in new_links:
+        print(f"Already processed: {link}")
+        continue
+      else:
+        new_links.append(link)
+    print(new_links)
+    return new_links
+      
+    
+
+
+
+def download_pdfs(all_links):
   pdfs = []
   open("processed.txt", "a").close()
 
@@ -156,6 +179,69 @@ def process_emails():
 
 
   print(f"Total PDFs downloaded: {len(pdfs)}")
+  return pdfs
+
+def delete_work_events_in_range(start_date_str, end_date_str, query_name="Work"):
+  sa_json = os.environ.get("GCP_SA_KEY")
+  if not sa_json:
+    print("Error: GCP_SA_KEY not found.")
+    return
+
+  sa_info = json.loads(sa_json)
+  creds = service_account.Credentials.from_service_account_info(
+      sa_info, scopes=["https://www.googleapis.com/auth/calendar"]
+  )
+  service = build("calendar", "v3", credentials=creds)
+
+  calendar_id = (
+      "e3fa2d7675fd0c62ef9ce956566f231744af375978008992f9b15b8f27a92939@group.calendar.google.com"
+  )
+  start_datetime = datetime.strptime(start_date_str, "%m/%d/%Y")
+  end_datetime = datetime.strptime(end_date_str, "%m/%d/%Y")
+
+  # Format datetimes to ISO format strings with timezone offset
+  time_min = start_datetime.isoformat() + "-07:00"
+  time_max = end_datetime.isoformat() + "-07:00"
+
+  # 1. List events using BOTH time window and text query filters
+  events_result = (
+      service.events()
+      .list(
+          calendarId=calendar_id,
+          q=query_name,  # Limits results to events containing this name (e.g., "Work")
+          timeMin=time_min,  # Start of the range
+          timeMax=time_max,  # End of the range
+          singleEvents=True,
+          orderBy="startTime",
+      )
+      .execute()
+  )
+
+  events = events_result.get("items", [])
+
+  if not events:
+    print(
+        f"No events matching '{query_name}' found between {start_datetime} and"
+        f" {end_datetime}."
+    )
+    return
+
+  # 2. Loop through matches and delete them
+  for event in events:
+    event_id = event["id"]
+    summary = event.get("summary", "No Title")
+    if query_name not in summary[:len(query_name)]:
+      print(f"Skipping event '{summary}' as it does not match the query name.")
+      continue
+    start_time = event["start"].get("dateTime", event["start"].get("date"))
+
+    service.events().delete(calendarId=calendar_id, eventId=event_id).execute()
+    print(f"Deleted event: '{summary}' (Scheduled for {start_time})")
+
+
+
+
+def extract_shift_from_pdf(pdfs):
   shifts = {"Sunday":[], "Monday":[], "Tuesday":[], "Wednesday":[], "Thursday":[], "Friday":[], "Saturday":[]}
 
   #Pull Shift from PDF
@@ -176,6 +262,8 @@ def process_emails():
         curr_link = i
         break
     print("Pulling schedule from PDF:", pdf_fname)
+
+  
 
 
 
@@ -258,7 +346,9 @@ def process_emails():
                     if day_name not in shifts:
                       shifts[day_name] = []
 
-                    shifts[day_name].append(shift_time.split("-"))
+                    SHIFTtime = shift_time.split("-")
+                    SHIFTtime[1] = SHIFTtime[1][0:(SHIFTtime[1].find("PM")+SHIFTtime[1].find("AM")+3)]
+                    shifts[day_name].append(SHIFTtime)
 
                     
                   elif "UCENT" in shift_time and ("AM-" in shift_time or "PM-" in shift_time):
@@ -266,64 +356,28 @@ def process_emails():
                     print(f"  {day_name}: {shift_time}")
 
                     if day_name not in shifts:
-                      
                       shifts[day_name] = []
 
-                    shifts[day_name].append(shift_time.split("-")) 
+                    SHIFTtime = shift_time.split("-")
+                    SHIFTtime[1] = SHIFTtime[1][0:(SHIFTtime[1].find("PM")+SHIFTtime[1].find("AM")+3)]
+                    shifts[day_name].append(SHIFTtime)
 
               current_row_idx += 1
 
           i += 1
-
-  
-
-    cleaned_shifts = {}
-    shift_times = []
-
-      # Shifts cleanup
-    for shift in shifts:
-      if shifts[shift]:
-        shift_times = shifts[shift].copy()
-      
-        needs_cleanup = True
-        while len(shift_times)>1 and needs_cleanup:
-          
-          for i in range(len(shift_times)-1):
-            if shift_times[i][1] == shift_times[i+1][0]:
-              temp = [shift_times[i][0],shift_times[i+1][1]]
-              shift_times.insert(i,temp)
-              a=shift_times.pop(i+1)
-              a=shift_times.pop(i+1)
-              for i in range(len(shift_times)-1):
-                if shift_times[i][1] == shift_times[i+1][0]:
-                  needs_cleanup = True
-                  break
-                else:
-                  needs_cleanup = False
-              break
-        cleaned_shifts[shift] = shift_times    
-            
-    
-  
-    cleaned_shifts["week_start"] = week_start_str
-    cleaned_shifts["week_end"] = week_end_str
-
-    print("WRITE: "+f"{curr_link}$@${week_start_str}-{week_end_str}")
-
-    with open("processed.txt", "a") as f:
-        f.write(f"{curr_link}$@${week_start_str}-{week_end_str}\n")
-
-    
-    print(cleaned_shifts)
-
-    schedule_shifts(cleaned_shifts)
-    cleaned_shifts.clear()
-    shifts.clear()
-    shift_times.clear()
-    os.remove(pdf_path)
-  mail.logout() 
+  shifts["week_start"] = week_start_str
+  shifts["week_end"] = week_end_str
+  return shifts
 
 
+def add_to_processed_file(pdf_fname, all_links):
+  link = None
+  for i in all_links:
+    if pdf_fname in i:
+      link = i
+      break
+  with open("processed.txt", "a") as f:
+    f.write(link+"\n")
 
 def add_to_calendar(event_name="Test", event_location="Downtown Pheonix Campus", event_description="Testing automated calendar sync locally",event_start_time=None, event_end_time=None):
   sa_json = os.environ.get("GCP_SA_KEY").strip().strip('"').strip("'").strip("\n")
@@ -363,65 +417,9 @@ def add_to_calendar(event_name="Test", event_location="Downtown Pheonix Campus",
   )
   print(f"Success! Event created")
 
-
-
-
-def delete_work_events_in_range(start_date_str, end_date_str, query_name="Work"):
-  sa_json = os.environ.get("GCP_SA_KEY")
-  if not sa_json:
-    print("Error: GCP_SA_KEY not found.")
-    return
-
-  sa_info = json.loads(sa_json)
-  creds = service_account.Credentials.from_service_account_info(
-      sa_info, scopes=["https://www.googleapis.com/auth/calendar"]
-  )
-  service = build("calendar", "v3", credentials=creds)
-
-  calendar_id = (
-      "e3fa2d7675fd0c62ef9ce956566f231744af375978008992f9b15b8f27a92939@group.calendar.google.com"
-  )
-  start_datetime = datetime.strptime(start_date_str, "%m/%d/%Y")
-  end_datetime = datetime.strptime(end_date_str, "%m/%d/%Y")
-
-  # Format datetimes to ISO format strings with timezone offset
-  time_min = start_datetime.isoformat() + "-07:00"
-  time_max = end_datetime.isoformat() + "-07:00"
-
-  # 1. List events using BOTH time window and text query filters
-  events_result = (
-      service.events()
-      .list(
-          calendarId=calendar_id,
-          q=query_name,  # Limits results to events containing this name (e.g., "Work")
-          timeMin=time_min,  # Start of the range
-          timeMax=time_max,  # End of the range
-          singleEvents=True,
-          orderBy="startTime",
-      )
-      .execute()
-  )
-
-  events = events_result.get("items", [])
-
-  if not events:
-    print(
-        f"No events matching '{query_name}' found between {start_datetime} and"
-        f" {end_datetime}."
-    )
-    return
-
-  # 2. Loop through matches and delete them
-  for event in events:
-    event_id = event["id"]
-    summary = event.get("summary", "No Title")
-    start_time = event["start"].get("dateTime", event["start"].get("date"))
-
-    service.events().delete(calendarId=calendar_id, eventId=event_id).execute()
-    print(f"Deleted event: '{summary}' (Scheduled for {start_time})")
-
-
-def schedule_shifts(shifts):
+ 
+def schedule_shifts(shifts,pdf_fname):
+  global all_links
   
   day_offsets = {
         "Monday": 0,
@@ -482,8 +480,14 @@ def schedule_shifts(shifts):
             event_start_time=start_time,
             event_end_time=end_time,
         )
+  add_to_processed_file(pdf_fname, all_links)
 
 
+all_links = process_emails()
+all_links = remove_old_pdfs(all_links)
+pdfs = download_pdfs(all_links)
+for i in pdfs:
+  shifts = extract_shift_from_pdf([i])
+  schedule_shifts(shifts,i)
+  os.remove(os.path.join("downloaded_pdfs", i))
 
-if __name__ == "__main__":
-  process_emails()
